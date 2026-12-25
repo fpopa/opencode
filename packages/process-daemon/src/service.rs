@@ -2160,7 +2160,7 @@ struct ReplayBuffer {
 impl ReplayBuffer {
     fn new(capacity: usize) -> Self {
         Self {
-            bytes: VecDeque::with_capacity(capacity.min(64 * 1024)),
+            bytes: VecDeque::with_capacity(capacity),
             capacity,
             head: 0,
             tail: 0,
@@ -2175,9 +2175,11 @@ impl ReplayBuffer {
             self.head = self.tail;
             return (start, self.tail);
         }
-        self.bytes.extend(bytes);
-        let excess = self.bytes.len().saturating_sub(self.capacity);
+        // Drop first: a full buffer that goes over its capacity doubles its room for good.
+        let new = &bytes[bytes.len().saturating_sub(self.capacity)..];
+        let excess = (self.bytes.len() + new.len()).saturating_sub(self.capacity);
         self.bytes.drain(..excess);
+        self.bytes.extend(new);
         self.head = self.tail.saturating_sub(self.bytes.len() as u64);
         (start, self.tail)
     }
@@ -3296,6 +3298,18 @@ mod tests {
         let value = replay.read_from(5).unwrap();
         assert!(!value.truncated);
         assert_eq!(value.bytes, b"fg");
+    }
+
+    #[test]
+    fn a_full_replay_keeps_its_room() {
+        let mut replay = ReplayBuffer::new(REPLAY_CAPACITY);
+        for _ in 0..3 * REPLAY_CAPACITY / 4096 {
+            replay.append(&[b'a'; 4096]);
+        }
+        replay.append(&vec![b'b'; REPLAY_CAPACITY + 1]);
+        assert_eq!(replay.bytes.len(), REPLAY_CAPACITY);
+        assert_eq!(replay.head, replay.tail - REPLAY_CAPACITY as u64);
+        assert!(replay.bytes.capacity() < 2 * REPLAY_CAPACITY);
     }
 
     #[test]
